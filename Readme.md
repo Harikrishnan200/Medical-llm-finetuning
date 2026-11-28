@@ -66,6 +66,19 @@ docker run --rm medquad-cpu
 
 The image has no GPU training tools or credentials.
 
+### Test a downloaded Kaggle adapter locally
+
+`src.infer_local` accepts the Kaggle `results.zip` directly, extracts only the final adapter to a temporary folder, downloads the public Qwen base model, and generates one answer. It does not retrain or need `HF_TOKEN`. Your RTX 3050 has 4 GiB VRAM; short 4-bit inference may fit, but an out-of-memory error is possible. Use a separate environment because the inference packages are much larger than the CPU test dependencies:
+
+```powershell
+python -m venv .venv-infer
+.\.venv-infer\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130
+.\.venv-infer\Scripts\python.exe -m pip install -r requirements-inference.txt
+.\.venv-infer\Scripts\python.exe -m src.infer_local --adapter "$env:USERPROFILE\Downloads\results.zip" --question "What is asthma?" --max-new-tokens 64 --compare-base
+```
+
+The first run downloads Qwen2.5-1.5B-Instruct. `--compare-base` prints both the base and adapted answers. The output is for research and education, not medical advice. The full `src.evaluate` run is configured for a larger GPU and is unnecessary for a one-question local check.
+
 ## Kaggle and GitHub Actions
 
 Create or connect the **private** Kaggle dataset `YOUR_USERNAME/llama-finetuning-code` first. `kaggle/stage_dataset.sh` fetches its existing metadata, verifies privacy, preserves its license, packages only source, config, safety cases, and requirements into `project.tar`, then versions it. Kaggle may present the archive as expanded `src/`, `configs/`, and other files; the notebook accepts either layout and copies code to `/kaggle/working`. Because Kaggle has sometimes omitted the attached dataset mount despite accepting the notebook metadata, `kaggle/launch.py` also embeds the same allowlisted code archive in the submitted notebook. Submitted notebooks use that bundle first, so a stale mounted dataset version cannot override the submitted code. Neither staging nor the embedded bundle includes raw data, weights, `.env`, or secrets. If the existing dataset contains legacy files without the staged project files, staging stops until you review them and explicitly use `--replace-existing-code` or set `KAGGLE_REPLACE_EXISTING_CODE=true`. The launcher builds notebook metadata for `YOUR_USERNAME/medical-medquad-qlora`, with GPU, internet, and the private code dataset as `dataset_sources`. The notebook installs training dependencies and runs the scripts in order. It downloads the model and upstream MedQuAD during execution.
