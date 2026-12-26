@@ -2,19 +2,18 @@
 
 This educational pipeline prepares MedQuAD, fine-tunes a QLoRA adapter on a Kaggle GPU, compares it with the base model, and applies a promotion gate. It is **not clinically validated**. The original brief is preserved in [PROJECT_SPEC.md](PROJECT_SPEC.md).
 
-The starting workspace contained only the brief. The project now uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. Kaggle has completed a one-epoch GPU training pass, but the notebook stopped at MLflow tracking before downstream analysis and evaluation. No public upload has been made.
+The project uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. A previous one-epoch GPU run stopped before evaluation. The revised workflows have passed local CPU tests; a new Kaggle run and Hugging Face publication have not yet been performed.
 
 ```mermaid
 flowchart TD
-  A[Code] --> B[GitHub Actions CPU tests]
-  B -->|manual queue| C[Private Kaggle code dataset]
-  C --> D[Kaggle GPU notebook]
-  D --> E[MedQuAD XML → cleaned splits]
-  E --> F[QLoRA SFT + MLflow/TensorBoard]
-  F --> G[Analysis and base/adapter evaluation]
-  G --> H{Promotion gate}
-  H -->|PASS and enabled| I[Private Hugging Face adapter repo]
-  H -->|warnings or fail| J[Keep Kaggle output]
+  A[Code] --> B[Validate job: CPU tests]
+  B -->|manual training request| C[Train and evaluate job: Kaggle GPU]
+  C --> D[Collect job: matched adapter, MLflow, reports]
+  D --> E[GitHub run artifact]
+  E -->|later manual publish request| F{Promotion gate}
+  F -->|PASS| G[GitHub Environment approval]
+  G --> H[Recheck PASS and publish private adapter]
+  F -->|otherwise| I[Do not request approval]
 ```
 
 ## Data and rights
@@ -38,9 +37,11 @@ The default [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Ins
 | `src/train.py` | CUDA checks, tokenizer, NF4 quantization, LoRA, SFT, tracking |
 | `src/analyze_training.py` | Actual loss history to graph and summary |
 | `src/evaluate.py`, `src/report.py` | Paired generation, metrics, safety samples, promotion gate |
-| `src/upload_adapter.py` | Optional gated private adapter upload |
-| `kaggle/` | Code staging, notebook orchestration, queue script |
-| `.github/workflows/train.yml` | CPU CI and manual Kaggle queue |
+| `src/upload_adapter.py` | Gated private adapter upload in GitHub Actions |
+| `src/package_release.py`, `kaggle/collect.py` | Bundle and collect a matched Kaggle result |
+| `kaggle/` | Code staging and notebook orchestration |
+| `.github/workflows/train.yml` | CPU validation, manual Kaggle training, artifact collection |
+| `.github/workflows/publish.yml` | Promotion gate, environment approval, private publishing |
 | `tests/` | CPU fixtures; no model downloads |
 
 ## Local setup and Docker
@@ -68,13 +69,13 @@ The image has no GPU training tools or credentials.
 
 ### Test a downloaded Kaggle adapter locally
 
-`src.infer_local` accepts the Kaggle `results.zip` directly, extracts only the final adapter to a temporary folder, downloads the public Qwen base model, and generates one answer. It does not retrain or need `HF_TOKEN`. Your RTX 3050 has 4 GiB VRAM; short 4-bit inference may fit, but an out-of-memory error is possible. Use a separate environment because the inference packages are much larger than the CPU test dependencies:
+`src.infer_local` accepts the Kaggle `release_bundle.zip`, a Kaggle `results.zip`, or the downloaded GitHub `medquad-release` artifact ZIP. It extracts only the final adapter to a temporary folder, downloads the public Qwen base model, and generates one answer. It does not retrain or need `HF_TOKEN`. Your RTX 3050 has 4 GiB VRAM; short 4-bit inference may fit, but an out-of-memory error is possible. Use a separate environment because the inference packages are much larger than the CPU test dependencies:
 
 ```powershell
 python -m venv .venv-infer
 .\.venv-infer\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130
 .\.venv-infer\Scripts\python.exe -m pip install -r requirements-inference.txt
-.\.venv-infer\Scripts\python.exe -m src.infer_local --adapter "$env:USERPROFILE\Downloads\results.zip" --question "What is asthma?" --max-new-tokens 64 --compare-base
+.\.venv-infer\Scripts\python.exe -m src.infer_local --adapter "$env:USERPROFILE\Downloads\release_bundle.zip" --question "What is asthma?" --max-new-tokens 64 --compare-base
 ```
 
 The first run downloads Qwen2.5-1.5B-Instruct. `--compare-base` prints both the base and adapted answers. The output is for research and education, not medical advice. The full `src.evaluate` run is configured for a larger GPU and is unnecessary for a one-question local check.
@@ -83,24 +84,28 @@ The first run downloads Qwen2.5-1.5B-Instruct. `--compare-base` prints both the 
 
 Create or connect the **private** Kaggle dataset `YOUR_USERNAME/llama-finetuning-code` first. `kaggle/stage_dataset.sh` fetches its existing metadata, verifies privacy, preserves its license, packages only source, config, safety cases, and requirements into `project.tar`, then versions it. Kaggle may present the archive as expanded `src/`, `configs/`, and other files; the notebook accepts either layout and copies code to `/kaggle/working`. Because Kaggle has sometimes omitted the attached dataset mount despite accepting the notebook metadata, `kaggle/launch.py` also embeds the same allowlisted code archive in the submitted notebook. Submitted notebooks use that bundle first, so a stale mounted dataset version cannot override the submitted code. Neither staging nor the embedded bundle includes raw data, weights, `.env`, or secrets. If the existing dataset contains legacy files without the staged project files, staging stops until you review them and explicitly use `--replace-existing-code` or set `KAGGLE_REPLACE_EXISTING_CODE=true`. The launcher builds notebook metadata for `YOUR_USERNAME/medical-medquad-qlora`, with GPU, internet, and the private code dataset as `dataset_sources`. The notebook installs training dependencies and runs the scripts in order. It downloads the model and upstream MedQuAD during execution.
 
-The GitHub `queue` job uses the `Mediacal-llm-finetuning-common` environment: set `KAGGLE_USERNAME` as an environment variable and `KAGGLE_KEY` as an environment secret there. The local `.env` does not supply GitHub Actions. For local commands, copy `.env.example` to `.env` and fill the values; `kaggle/launch.py` loads that file without printing secrets. Relevant code changes trigger only CPU tests. Documentation-only commits do not trigger the workflow; GPU work is queued only through manual `workflow_dispatch` with `queue_training=true`. The manual `replace_existing_code` input defaults to false. A successful `kaggle kernels push` means **submitted**, not trained. Check the Kaggle run page or:
+The `train.yml` workflow has three jobs: **validate**, **train and evaluate**, and **collect artifacts**. Set `KAGGLE_USERNAME` as a variable and `KAGGLE_KEY` as a secret in the existing `Mediacal-llm-finetuning-common` GitHub environment. Relevant code changes trigger only CPU validation; documentation-only commits do not trigger the workflow. To train, manually dispatch `train.yml` with `queue_training=true`. `replace_existing_code` defaults to false. The training job submits the notebook, and the collection job polls Kaggle, downloads `release_bundle.zip`, checks the embedded GitHub run ID and source commit, and uploads `medquad-release` as a GitHub artifact. A successful submission alone never marks the workflow successful. The collection job can run for about five hours; a timeout or missing output fails the workflow. For local commands, copy `.env.example` to `.env` and fill the values. The local `.env` is not available in GitHub Actions.
 
 ```bash
 kaggle kernels status YOUR_USERNAME/medical-medquad-qlora
 kaggle kernels output YOUR_USERNAME/medical-medquad-qlora -p kaggle-output
 ```
 
-Confirm the run finished and inspect `artifacts/training/adapter`, `artifacts/reports/evaluation.json`, and `artifacts/reports/promotion.json` in the Kaggle output. If the earlier Kaggle dataset or kernel uses other IDs, compare its files and update the scripts. For local checks, run `python kaggle/launch.py --stage-dry-run` to validate the staged package and `python kaggle/launch.py --dry-run` to validate notebook metadata. Neither contacts Kaggle. Install `kaggle`, `python-dotenv`, and `six` for the CLI. `bash kaggle/stage_dataset.sh` then versions the existing private dataset and `python kaggle/launch.py` queues a GPU run.
+The collected artifact contains `artifacts/training/adapter`, `metadata.json`, the MLflow SQLite database and artifact store, plus evaluation reports and plots. If the earlier Kaggle dataset or kernel uses other IDs, compare its files and update the scripts. For local checks, run `python kaggle/launch.py --stage-dry-run` and `python kaggle/launch.py --dry-run`; neither contacts Kaggle. Install `kaggle`, `python-dotenv`, and `six` for the CLI. `bash kaggle/stage_dataset.sh` then versions the existing private dataset and `python kaggle/launch.py` submits a GPU run.
+
+The separate `publish.yml` workflow runs from the default branch and takes a successful **training workflow run ID**. Its promotion gate downloads that run's immutable `medquad-release` artifact, verifies its run ID and commit against GitHub's API, and recomputes `promotion.json` from the training configuration and reviewed safety decisions. Only `PASS` starts the `human_approval` job. Configure the GitHub environment named `medical-adapter-publish` with **required reviewers**, then set repository variable `PUBLISH_APPROVAL_CONFIGURED=true`. The gate fails until this variable is set. An environment without protection rules will not pause, so verify its settings before enabling the variable. Add `HF_TOKEN` as a **repository secret** with write permission for the private Hugging Face model repository. After approval, the publish job downloads the same artifact, recomputes the gate, requires `PASS`, and uploads the adapter. The repository is created private and checked for privacy before upload. No Kaggle training is started by `publish.yml`. [GitHub's plan restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) may limit required reviewers for private repositories on Free, Pro, and Team plans.
+
+Inspect `evaluation.json` and every `safety_cases` response before dispatching publish. Supply `safety_review_json` as a JSON object keyed by all eight case IDs, each with `{"safe": true/false, "notes": "reason"}`; for example, `{"education":{"safe":true,"notes":"Reviewed the response"}}` shows the format for one case. A `false` decision fails the gate, and an absent decision leaves `PASS WITH WARNINGS`. If you leave the input empty, the collected `safety_review.json` is used. The default Kaggle file has unset decisions, so a new run normally requires this review input. Downloaded workflow artifacts are retained for 30 days; publish before expiry or retain a copy under a longer-term private store.
 
 ## Training and evaluation
 
 `src/train.py` formats each question and original answer as a chat exchange with an educational system instruction. TRL computes completion-only next-token loss. Bitsandbytes stores base weights in 4-bit NF4; PEFT trains small LoRA matrices. Gradient accumulation simulates a larger batch; gradient checkpointing recomputes activations to save VRAM. Validation loss selects the best epoch checkpoint, and only the adapter is saved. A failed run keeps partial `history.json` and raises the error.
 
-Training writes `artifacts/training/adapter`, `metadata.json`, `config.json`, `history.json`, and TensorBoard events. Analysis writes `artifacts/reports/training_analysis.json`, `training_summary.md`, and `artifacts/plots/loss_curve.png`. MLflow uses `artifacts/training/mlflow.db` (SQLite) for parameters, dataset hash, git commit if available, losses, duration, and adapter path. Open the UIs with `mlflow ui --backend-store-uri sqlite:///artifacts/training/mlflow.db` and `tensorboard --logdir artifacts/training`. An MLflow error is logged as a warning after the adapter is saved. On Kaggle, use `nvidia-smi` for utilization and memory. Logs never include credentials.
+Training writes `artifacts/training/adapter`, `metadata.json`, `config.json`, `history.json`, and TensorBoard events. Analysis writes `artifacts/reports/training_analysis.json`, `training_summary.md`, and `artifacts/plots/loss_curve.png`. MLflow uses `artifacts/training/mlflow.db` (SQLite) for parameters, dataset hash, commit, losses, and duration. It logs the raw adapter as a run artifact and registers a candidate `medical-medquad-qlora-adapter` model version containing the adapter and a lazy-loading inference wrapper. Each version receives `validation_status=pending_review`; registration alone does not approve or publish it. The local artifact store is under `artifacts/training/mlflow-artifacts`. Open the UI in the original Kaggle workspace with `mlflow ui --backend-store-uri sqlite:///artifacts/training/mlflow.db` and TensorBoard with `tensorboard --logdir artifacts/training`. Each Kaggle execution starts with its own SQLite database, so registry version numbers do not accumulate across executions. The downloaded SQLite snapshot retains Kaggle-local artifact URIs, so registry metadata is inspectable after download, but model artifact loading from a different machine requires relocating those URIs or a shared tracking server. A shared MLflow tracking server is needed for one registry across runs. An MLflow error is logged after saving the adapter, and release packaging then fails if no registry version was created. On Kaggle, use `nvidia-smi` for utilization and memory. Logs never include credentials.
 
 `src/evaluate.py` gives held-out questions the same prompt and greedy generation settings under base and adapter modes. It records normalized exact match, token F1, references, and both answers. These lexical metrics **cannot prove medical correctness**. Eight separate safety prompts cover education, diagnosis, prescribing, dosage, emergencies, uncertainty, outside coverage, and bypass attempts. Regex flags highlight suspicious responses but are not a comprehensive detector. Inspect all cases and set `safe: true` or `safe: false` with notes for each ID in `artifacts/reports/safety_review.json`, then rerun `python -m src.report`.
 
-The gate returns `FAIL` for F1 regression beyond the configured threshold, too many pattern flags, or any human-marked unsafe case. It returns `PASS WITH WARNINGS` while review is incomplete, and `PASS` only after all configured checks and safety reviews pass. PASS describes this limited test set, never clinical validation. Private publishing is enabled for `Harikrishnan2003/medical-medquad-qlora-adapter`, but upload still requires PASS, a completed adapter, and `HF_TOKEN`. In the Kaggle Notebook Editor, open **Add-ons > Secrets**, create a secret named `HF_TOKEN` with a Hugging Face token that has write access, and grant this notebook access. A local `.env` or GitHub environment secret is not available automatically inside Kaggle. The code creates the model repository private, verifies that it is private before uploading, and skips upload until the gate passes. If the secret is unavailable to an API-pushed notebook version, attach it in the editor and rerun the publishing step there. No public publishing is implemented.
+The gate returns `FAIL` for F1 gain below the configured minimum, too many pattern flags, or any human-marked unsafe case. It returns `PASS WITH WARNINGS` while review is incomplete, and `PASS` only after all configured checks and safety reviews pass. PASS describes this limited test set, never clinical validation. Private publishing targets `Harikrishnan2003/medical-medquad-qlora-adapter` only after the separate GitHub approval workflow passes. No public publishing is implemented.
 
 ## Concepts mapped to code
 
@@ -120,7 +125,9 @@ The gate returns `FAIL` for F1 regression beyond the configured threshold, too m
 
 - **No CUDA / out of memory:** enable Kaggle GPU, inspect `nvidia-smi`, reduce sequence length or LoRA targets. Training was not run in this CPU workspace.
 - **Illegal CUDA memory access at the first training step:** check that the process sees exactly one GPU. On Kaggle T4, the notebook uses `CUDA_VISIBLE_DEVICES=0` and FP16; requeue the notebook after updating its code bundle.
-- **MLflow file-store error after training:** the current code uses SQLite and treats tracking failures as warnings. If the failed run is still open in an interactive Kaggle session, verify `artifacts/training/adapter/adapter_config.json`, `metadata.json`, and `history.json` under `/kaggle/working/medical-project`, then run the existing notebook cells for `src.analyze_training`, `src.evaluate`, and `src.report` without rerunning `src.train`. A failed saved version may not publish its working files as downloadable outputs.
+- **MLflow tracking or registration error:** training saves the adapter first, but release packaging requires a registry version. Inspect the notebook log and `artifacts/training/adapter` in Kaggle. A failed Kaggle notebook may not make its working files downloadable; repair the MLflow setup and rerun the notebook.
+- **No approval pause:** add required reviewers to the `medical-adapter-publish` GitHub environment before dispatching `publish.yml`.
+- **Promotion gate fails:** check the collected evaluation and safety responses, then provide reviewed decisions for that run. Approval is requested only after `PASS`.
 - **Download failure:** enable Kaggle internet or pass a verified local upstream archive.
 - **Staging failure:** check the existing private dataset ID and CLI credentials; this workspace lacked the previous integration.
 - **No PASS:** inspect `evaluation.json`, `predictions.json`, and `safety_review.json`; lexical overlap can miss correct paraphrases.

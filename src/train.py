@@ -68,13 +68,52 @@ def gpu_info(min_gb):
 
 
 def log_training_run(metadata, training_config):
-    """Record a completed adapter run without making tracking a training gate."""
+    """Track the adapter and register a candidate version in local MLflow."""
     try:
         import mlflow
         database = project_path("artifacts/training/mlflow.db").resolve()
+        database.parent.mkdir(parents=True, exist_ok=True)
         mlflow.set_tracking_uri("sqlite:///" + database.as_posix())
-        mlflow.set_experiment("medical-medquad-qlora")
-        with mlflow.start_run():
+        experiment_name = "medical-medquad-qlora"
+        if mlflow.get_experiment_by_name(experiment_name) is None:
+            mlflow.create_experiment(
+                experiment_name,
+                artifact_location=(database.parent / "mlflow-artifacts").resolve().as_uri(),
+            )
+        mlflow.set_experiment(experiment_name)
+
+        class AdapterModel(mlflow.pyfunc.PythonModel):
+            """Load the public base and this run's PEFT adapter when predicting."""
+
+            def __init__(self, base_model):
+                self.base_model = base_model
+                self.system = SYSTEM
+
+            def load_context(self, context):
+                self.adapter_path = context.artifacts["adapter"]
+
+            def predict(self, context, model_input):
+                from peft import PeftModel
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+
+                tokenizer = AutoTokenizer.from_pretrained(self.adapter_path)
+                if tokenizer.pad_token is None:
+                    tokenizer.pad_token = tokenizer.eos_token
+                base = AutoModelForCausalLM.from_pretrained(self.base_model, device_map="auto")
+                model = PeftModel.from_pretrained(base, self.adapter_path)
+                model.eval()
+                answers = []
+                for question in model_input["question"]:
+                    prompt = [{"role": "system", "content": self.system}, {"role": "user", "content": question}]
+                    encoded = tokenizer.apply_chat_template(prompt, add_generation_prompt=True,
+                                                            return_tensors="pt").to(model.device)
+                    generated = model.generate(encoded, max_new_tokens=192, do_sample=False,
+                                               pad_token_id=tokenizer.pad_token_id)
+                    answers.append(tokenizer.decode(generated[0, encoded.shape[-1]:],
+                                                    skip_special_tokens=True).strip())
+                return answers
+
+        with mlflow.start_run() as run:
             mlflow.log_params({"base_model": metadata["base_model"],
                                "dataset_sha256": metadata["dataset"]["archive_sha256"],
                                "git_commit": metadata["git_commit"] or "unknown", **training_config})
@@ -82,8 +121,25 @@ def log_training_run(metadata, training_config):
                                 "validation_loss": metadata["validation_loss"],
                                 "duration_seconds": metadata["duration_seconds"]})
             mlflow.set_tag("adapter_path", metadata["adapter"])
+            mlflow.log_artifacts(metadata["adapter"], artifact_path="adapter")
+            model = mlflow.pyfunc.log_model(
+                artifact_path="registered_adapter",
+                python_model=AdapterModel(metadata["base_model"]),
+                artifacts={"adapter": metadata["adapter"]},
+                registered_model_name="medical-medquad-qlora-adapter",
+                pip_requirements=["torch", "transformers>=4.51,<5", "peft>=0.15,<0.19"],
+            )
+            if model.registered_model_version is not None:
+                from mlflow.tracking import MlflowClient
+                MlflowClient().set_model_version_tag(
+                    "medical-medquad-qlora-adapter", str(model.registered_model_version),
+                    "validation_status", "pending_review",
+                )
+            return {"run_id": run.info.run_id,
+                    "registered_model_version": model.registered_model_version}
     except Exception as exc:
-        LOG.warning("MLflow tracking failed; adapter and JSON metadata remain available: %s", exc)
+        LOG.warning("MLflow tracking or registration failed; adapter and JSON metadata remain available: %s", exc)
+        return None
 
 
 def main():
@@ -146,13 +202,13 @@ def main():
             "base_model": model_name, "adapter": str(adapter), "duration_seconds": duration,
             "train_loss": result.training_loss, "validation_loss": validation.get("eval_loss"),
             "gpu": info, "dataset": json.loads((data_dir / "quality_report.json").read_text(encoding="utf-8")),
-            "git_commit": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip() or None,
+            "git_commit": os.environ.get("PIPELINE_GIT_SHA") or subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip() or None,
             "library_versions": {name: version(name) for name in
                                  ("torch", "transformers", "datasets", "trl", "peft", "accelerate", "bitsandbytes")},
         }
+        metadata["mlflow"] = log_training_run(metadata, tr)
         write_json(output / "metadata.json", metadata)
         write_json(output / "config.json", config)
-        log_training_run(metadata, tr)
         LOG.info("Adapter saved at %s", adapter)
     finally:
         # Keep partial history when training fails; do not write success metadata.

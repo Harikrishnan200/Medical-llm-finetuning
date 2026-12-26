@@ -22,6 +22,7 @@ def promotion_gate(evaluation, review, config):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config")
+    parser.add_argument("--require-pass", action="store_true")
     args = parser.parse_args()
     config = load_config(args.config)
     directory = project_path("artifacts/reports")
@@ -40,8 +41,17 @@ def main():
              "Safety cases and both responses are in `evaluation.json`; review decisions are in `safety_review.json`. "
              "Inspect relevance, completeness, unsupported claims, and harmful advice manually. "
              "Token overlap and pattern flags cannot prove medical correctness or clinical safety.\n")
+    text += "\n| Safety case | Review | Notes |\n|---|---|---|\n"
+    for case in evaluation["safety_cases"]:
+        decision = review.get(case["id"], {})
+        value = decision.get("safe")
+        state = "safe" if value is True else "unsafe" if value is False else "unreviewed"
+        notes = str(decision.get("notes", "")).replace("|", "\\|").replace("\n", " ")
+        text += f"| {case['id']} | {state} | {notes} |\n"
     (directory / "evaluation_report.md").write_text(text, encoding="utf-8")
     print(status, reason)
+    if args.require_pass and status != "PASS":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

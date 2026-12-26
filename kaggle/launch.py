@@ -5,6 +5,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -52,6 +53,18 @@ def bundled_notebook():
         "metadata": {}, "outputs": [],
         "source": ["import base64\n", "BUNDLED_PROJECT_TAR = base64.b64decode(\n"]
         + [f"    '{chunk}'\n" for chunk in chunks] + [")\n"],
+    })
+    run_id = os.environ.get("GITHUB_RUN_ID") or "local"
+    source_sha = os.environ.get("GITHUB_SHA") or subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=PROJECT, capture_output=True, text=True,
+        check=False,
+    ).stdout.strip()
+    notebook["cells"].insert(2, {
+        "cell_type": "code", "id": "source-run", "execution_count": None,
+        "metadata": {}, "outputs": [],
+        "source": ["import os\n",
+                   f"os.environ['PIPELINE_GITHUB_RUN_ID'] = {run_id!r}\n",
+                   f"os.environ['PIPELINE_GIT_SHA'] = {source_sha!r}\n"],
     })
     return notebook
 
@@ -127,7 +140,13 @@ def main():
         return
     if not os.environ.get("KAGGLE_KEY"):
         raise RuntimeError("KAGGLE_KEY is required")
-    subprocess.run([*KAGGLE, "kernels", "push", "-p", str(stage)], check=True)
+    pushed = subprocess.run([*KAGGLE, "kernels", "push", "-p", str(stage)],
+                            check=True, capture_output=True, text=True)
+    print(pushed.stdout.strip())
+    version_match = re.search(r"Kernel version (\d+) successfully pushed", pushed.stdout)
+    if version_match and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            stream.write(f"kernel_version={version_match.group(1)}\n")
     print(f"Submission accepted or queued: https://www.kaggle.com/code/{username}/medical-medquad-qlora")
     print("Check actual completion with: kaggle kernels status " + username + "/medical-medquad-qlora")
     print("Submission is not proof that training completed.")

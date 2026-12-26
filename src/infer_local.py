@@ -22,9 +22,10 @@ def extract_adapter(archive_path, destination):
     """Extract only the final adapter and tokenizer, never a checkpoint or pickle."""
     with ZipFile(archive_path) as archive:
         configs = [name for name in archive.namelist()
-                   if name.endswith("/artifacts/training/adapter/adapter_config.json")]
+                   if name.endswith(("artifacts/training/adapter/adapter_config.json",
+                                     "training/adapter/adapter_config.json"))]
         if len(configs) != 1:
-            raise ValueError("ZIP must contain exactly one final artifacts/training/adapter directory")
+            raise ValueError("ZIP must contain exactly one final training/adapter directory")
         prefix = configs[0].removesuffix("adapter_config.json")
         members = {PurePosixPath(name.removeprefix(prefix)).name: name
                    for name in archive.namelist()
@@ -68,7 +69,7 @@ def answer(model, tokenizer, question, max_new_tokens):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True,
-                        help="Kaggle results.zip or extracted artifacts/training/adapter directory")
+        help="Kaggle release ZIP, GitHub artifact ZIP, or extracted adapter directory")
     parser.add_argument("--question", default="What is asthma?")
     parser.add_argument("--max-new-tokens", type=int, default=96)
     parser.add_argument("--compare-base", action="store_true")

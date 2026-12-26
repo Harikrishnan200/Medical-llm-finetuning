@@ -82,23 +82,36 @@ def test_t4_uses_fp16_and_multi_gpu_is_rejected(monkeypatch):
 def test_mlflow_uses_sqlite_and_cannot_fail_completed_training(monkeypatch, tmp_path, caplog):
     from src import train
     calls = {}
+    class PythonModel:
+        pass
+    fake_client = SimpleNamespace(set_model_version_tag=lambda *args: calls.update(version_tag=args))
+    monkeypatch.setitem(sys.modules, "mlflow.tracking", SimpleNamespace(MlflowClient=lambda: fake_client))
     fake_mlflow = SimpleNamespace(
         set_tracking_uri=lambda uri: calls.update(uri=uri),
+        get_experiment_by_name=lambda name: None,
+        create_experiment=lambda name, artifact_location: calls.update(artifact_location=artifact_location),
         set_experiment=lambda name: calls.update(experiment=name),
-        start_run=lambda: nullcontext(),
+        start_run=lambda: nullcontext(SimpleNamespace(info=SimpleNamespace(run_id="run-1"))),
         log_params=lambda params: calls.update(params=params),
         log_metrics=lambda metrics: calls.update(metrics=metrics),
         set_tag=lambda key, value: calls.update(tag=(key, value)),
+        log_artifacts=lambda path, artifact_path: calls.update(artifacts=(path, artifact_path)),
+        pyfunc=SimpleNamespace(PythonModel=PythonModel,
+                               log_model=lambda **kwargs: (calls.update(model=kwargs) or SimpleNamespace(registered_model_version=1))),
     )
     monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
     monkeypatch.setattr(train, "project_path", lambda _: tmp_path / "mlflow.db")
     metadata = {"base_model": "test-model", "dataset": {"archive_sha256": "abc"},
                 "git_commit": None, "train_loss": 1.0, "validation_loss": 1.1,
                 "duration_seconds": 10, "adapter": "/adapter"}
-    log_training_run(metadata, {"batch_size": 1})
+    result = log_training_run(metadata, {"batch_size": 1})
     assert calls["uri"].startswith("sqlite:///")
     assert calls["uri"].endswith("mlflow.db")
     assert calls["metrics"]["validation_loss"] == 1.1
+    assert calls["artifacts"] == ("/adapter", "adapter")
+    assert calls["model"]["registered_model_name"] == "medical-medquad-qlora-adapter"
+    assert result == {"run_id": "run-1", "registered_model_version": 1}
+    assert calls["version_tag"][-2:] == ("validation_status", "pending_review")
     fake_mlflow.set_experiment = lambda _: (_ for _ in ()).throw(RuntimeError("tracking unavailable"))
-    log_training_run(metadata, {"batch_size": 1})
+    assert log_training_run(metadata, {"batch_size": 1}) is None
     assert "tracking unavailable" in caplog.text

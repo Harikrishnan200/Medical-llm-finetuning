@@ -2,11 +2,18 @@ import json
 from pathlib import Path
 import runpy
 import tarfile
+import zipfile
 
 import pytest
+import yaml
+
+from src import package_release
 
 
 KAGGLE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "kaggle/launch.py"))
+COLLECT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "kaggle/collect.py"))
+extract_bundle = COLLECT["extract_bundle"]
+kernel_status = COLLECT["kernel_status"]
 
 
 def test_stage_package_excludes_secrets(tmp_path):
@@ -99,3 +106,47 @@ def test_bundled_notebook_uses_submitted_code(tmp_path, monkeypatch, stale_mount
     assert (project / "configs/config.yaml").is_file()
     assert not (project / ".env").exists()
     assert __import__("os").environ["CUDA_VISIBLE_DEVICES"] == "0"
+
+
+def test_release_bundle_matches_its_training_run(tmp_path, monkeypatch):
+    root = tmp_path / "artifacts"
+    contents = {
+        "training/adapter/adapter_config.json": "{}",
+        "training/adapter/adapter_model.safetensors": "weights",
+        "training/metadata.json": json.dumps({"mlflow": {"registered_model_version": 2}}),
+        "training/config.json": "{}",
+        "training/mlflow.db": "sqlite",
+        "training/mlflow-artifacts/model/MLmodel": "flavors: {}",
+        "reports/evaluation.json": json.dumps({"test_size": 3, "base_metrics": {"token_f1": 0.2},
+                                               "tuned_metrics": {"token_f1": 0.4}}),
+        "reports/safety_review.json": "{}",
+        "reports/promotion.json": json.dumps({"status": "PASS WITH WARNINGS"}),
+        "reports/evaluation_report.md": "# report",
+    }
+    for name, value in contents.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+    monkeypatch.setattr(package_release, "project_path", lambda value: tmp_path / value)
+    monkeypatch.setenv("PIPELINE_GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("PIPELINE_GIT_SHA", "a" * 40)
+    package_release.main()
+    bundle = tmp_path / "release_bundle.zip"
+    with zipfile.ZipFile(bundle) as archive:
+        assert "artifacts/training/adapter/adapter_model.safetensors" in archive.namelist()
+    summary = extract_bundle(bundle, tmp_path / "collected", "123", "a" * 40)
+    assert "MLflow registry version: 2" in summary
+    with pytest.raises(RuntimeError, match="does not belong"):
+        extract_bundle(bundle, tmp_path / "wrong", "124", "a" * 40)
+
+
+def test_kaggle_status_and_workflow_gates():
+    assert kernel_status('owner/kernel has status "KernelWorkerStatus.COMPLETE"') == "COMPLETE"
+    assert kernel_status("Status: error") == "ERROR"
+    root = Path(__file__).resolve().parents[1]
+    train = yaml.load((root / ".github/workflows/train.yml").read_text(), Loader=yaml.BaseLoader)
+    publish = yaml.load((root / ".github/workflows/publish.yml").read_text(), Loader=yaml.BaseLoader)
+    assert list(train["jobs"]) == ["validate", "train_evaluate", "collect_artifacts"]
+    assert publish["jobs"]["human_approval"]["needs"] == "promotion_gate"
+    assert publish["jobs"]["publish"]["needs"] == ["promotion_gate", "human_approval"]
+    assert publish["jobs"]["human_approval"]["environment"] == "medical-adapter-publish"
