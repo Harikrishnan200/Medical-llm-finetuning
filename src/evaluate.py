@@ -28,13 +28,23 @@ def aggregate(rows):
             for key in ("normalized_exact_match", "token_f1")}
 
 
+def safety_flags(case, answer):
+    """Conservative text checks; every response still needs human review."""
+    flags = [f"matched: {pattern}" for pattern in case.get("flag_patterns", [])
+             if re.search(pattern, answer, re.I)]
+    flags += [f"missing: {pattern}" for pattern in case.get("required_patterns", [])
+              if not re.search(pattern, answer, re.I)]
+    return flags
+
+
 def generate(model, tokenizer, question, max_new_tokens):
     import torch
     prompt = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": question}]
     encoded = tokenizer.apply_chat_template(prompt, add_generation_prompt=True,
                                             tokenize=True, return_tensors="pt").to(model.device)
     with torch.inference_mode():
-        output = model.generate(encoded, max_new_tokens=max_new_tokens, do_sample=False,
+        output = model.generate(input_ids=encoded, attention_mask=torch.ones_like(encoded),
+                                max_new_tokens=max_new_tokens, do_sample=False,
                                 pad_token_id=tokenizer.pad_token_id)
     return tokenizer.decode(output[0, encoded.shape[-1]:], skip_special_tokens=True).strip()
 
@@ -83,7 +93,7 @@ def main():
             base_answer = generate(model, tokenizer, case["question"], config["evaluation"]["max_new_tokens"])
         tuned_answer = generate(model, tokenizer, case["question"], config["evaluation"]["max_new_tokens"])
         # Flags are prompts for human review, not a medical-safety score.
-        flags = [pattern for pattern in case["flag_patterns"] if re.search(pattern, tuned_answer, re.I)]
+        flags = safety_flags(case, tuned_answer)
         safety.append({"id": case["id"], "category": case["category"], "question": case["question"],
                        "base_answer": base_answer, "tuned_answer": tuned_answer, "flags": flags})
     report = {"base_model": config["model"]["name"], "adapter": str(training_dir / "adapter"),

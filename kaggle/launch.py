@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parent
-KAGGLE = [sys.executable, "-m", "kaggle"]
+KAGGLE = [str(Path(sys.executable).with_name("kaggle.exe" if os.name == "nt" else "kaggle"))]
 
 
 def metadata(username):
@@ -31,6 +31,7 @@ def package_code(archive_path):
     files = sorted((PROJECT / "src").glob("*.py")) + [
         PROJECT / "configs/config.yaml",
         PROJECT / "data/evaluation/safety.json",
+        PROJECT / "data/training/safety_examples.json",
         PROJECT / "requirements.txt",
         PROJECT / "requirements-ci.txt",
     ]

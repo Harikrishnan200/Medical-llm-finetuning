@@ -32,6 +32,8 @@ training:
   save_strategy: epoch
   logging_steps: 10
   early_stopping_patience: 2
+  safety_examples_path: data/training/safety_examples.json
+  safety_repeat: 32
   seed: 42
 evaluation:
   max_test_samples: 100

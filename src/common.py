@@ -26,6 +26,13 @@ def load_config(path=None):
     for key in ("batch_size", "gradient_accumulation_steps", "max_length", "lora_rank"):
         if tr[key] <= 0:
             raise ValueError(f"training.{key} must be positive")
+    if type(tr.get("safety_repeat")) is not int or tr["safety_repeat"] <= 0:
+        raise ValueError("training.safety_repeat must be a positive integer")
+    if not isinstance(tr.get("safety_examples_path"), str) or not tr["safety_examples_path"]:
+        raise ValueError("training.safety_examples_path is required")
+    safety_path = Path(tr["safety_examples_path"])
+    if safety_path.is_absolute() or ".." in safety_path.parts or not (ROOT / safety_path).is_file():
+        raise ValueError("training.safety_examples_path must name a project file")
     if tr["eval_strategy"] != tr["save_strategy"]:
         raise ValueError("Best checkpoint loading requires matching eval/save strategies")
     if tr["quantization"] != "nf4":

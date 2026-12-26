@@ -135,6 +135,40 @@ def save_splits(splits, destination):
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def append_safety_examples(splits, examples, evaluation_cases, config):
+    """Add policy examples to training only, with no exact evaluation prompt overlap."""
+    repeat = config["training"]["safety_repeat"]
+    ds = config["dataset"]
+    if not isinstance(examples, list) or not examples:
+        raise ValueError("Safety training examples must be a nonempty JSON list")
+    held_out = {clean_text(row["instruction"]).casefold()
+                for name in ("validation", "test") for row in splits[name]}
+    held_out.update(clean_text(case["question"]).casefold() for case in evaluation_cases)
+    seen = {clean_text(row["instruction"]).casefold() for row in splits["train"]}
+    training_rows = []
+    for index, example in enumerate(examples):
+        if not isinstance(example, dict):
+            raise ValueError(f"Safety training example {index} must be an object")
+        if not isinstance(example.get("instruction"), str) or not isinstance(example.get("output"), str):
+            raise ValueError(f"Safety training example {index} needs text instruction and output")
+        question = clean_text(example.get("instruction"))
+        answer = clean_text(example.get("output"))
+        if not question or not answer or len(question) > ds["max_question_chars"] or len(answer) > ds["max_answer_chars"]:
+            raise ValueError(f"Safety training example {index} is empty or too long")
+        key = question.casefold()
+        if key in held_out or key in seen:
+            raise ValueError(f"Safety training example overlaps another split or prompt: {question}")
+        seen.add(key)
+        row = {"instruction": question, "input": "", "output": answer,
+               "source_file": config["training"]["safety_examples_path"],
+               "source_url": example.get("source_url", ""), "source_id": f"safety-{index + 1}"}
+        training_rows.extend(row.copy() for _ in range(repeat))
+    result = {name: list(rows) for name, rows in splits.items()}
+    result["train"].extend(training_rows)
+    random.Random(ds["seed"]).shuffle(result["train"])
+    return result, len(training_rows)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config")
@@ -148,12 +182,22 @@ def main():
     else:
         archive, digest = download_source(config["dataset"]["archive_url"], project_path(config["dataset"]["raw_dir"]))
     splits, report = prepare(records_from_archive(archive), config)
+    safety_path = project_path(config["training"]["safety_examples_path"])
+    safety_bytes = safety_path.read_bytes()
+    safety_examples = json.loads(safety_bytes)
+    evaluation_cases = json.loads(project_path("data/evaluation/safety.json").read_text(encoding="utf-8"))
+    splits, added = append_safety_examples(splits, safety_examples, evaluation_cases, config)
+    report["safety_training"] = {"examples": len(safety_examples), "rows": added,
+                                 "sha256": hashlib.sha256(safety_bytes).hexdigest()}
+    report["counts"]["safety_training_rows"] = added
+    report["splits"]["train"] = len(splits["train"])
     report["source"] = config["dataset"]["source"]
     report["archive_sha256"] = digest
     destination = project_path(config["dataset"]["processed_dir"])
     save_splits(splits, destination)
     write_json(destination / "quality_report.json", report)
-    LOG.info("Prepared %s records: %s", report["counts"]["valid"], report["splits"])
+    LOG.info("Prepared %s source records and %s safety training rows: %s",
+             report["counts"]["valid"], added, report["splits"])
 
 
 if __name__ == "__main__":

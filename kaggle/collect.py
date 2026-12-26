@@ -11,6 +11,9 @@ import time
 import zipfile
 
 
+KAGGLE = [str(Path(sys.executable).with_name("kaggle.exe" if os.name == "nt" else "kaggle"))]
+
+
 def kernel_status(output):
     match = re.search(r"KernelWorkerStatus\.([A-Z_]+)", output)
     if not match:
@@ -20,19 +23,28 @@ def kernel_status(output):
     return match.group(1).upper()
 
 
-def wait_for_kernel(kernel, timeout_seconds, interval_seconds=60):
+def wait_for_kernel(kernel, timeout_seconds, interval_seconds=60, allow_pending=False):
     deadline = time.monotonic() + timeout_seconds
+    last_status = "UNKNOWN"
     while time.monotonic() < deadline:
-        result = subprocess.run([sys.executable, "-m", "kaggle", "kernels", "status", kernel],
+        result = subprocess.run([*KAGGLE, "kernels", "status", kernel],
                                 check=True, capture_output=True, text=True)
         status = kernel_status(result.stdout)
+        last_status = status
         print(f"Kaggle status: {status}", flush=True)
         if status == "COMPLETE":
-            return
+            return True
         if status in {"ERROR", "CANCELACKNOWLEDGED", "CANCELLED", "CANCELED"}:
             raise RuntimeError(f"Kaggle run ended with {status}")
         time.sleep(interval_seconds)
-    raise TimeoutError("Kaggle run did not complete before the workflow timeout")
+    if allow_pending:
+        print(f"Kaggle is still {last_status} after {timeout_seconds} seconds; continuing in collect_verify", flush=True)
+        return False
+    raise TimeoutError(
+        f"Kaggle run {kernel} was still {last_status} after {timeout_seconds} seconds. "
+        "After Kaggle completes, use GitHub Actions > Re-run failed jobs on this run "
+        "to collect its output without submitting training again."
+    )
 
 
 def extract_bundle(bundle, destination, run_id, source_sha):
@@ -63,12 +75,15 @@ def extract_bundle(bundle, destination, run_id, source_sha):
         raise RuntimeError("MLflow registered model artifact is missing")
     evaluation = json.loads((root / "reports/evaluation.json").read_text(encoding="utf-8"))
     promotion = json.loads((root / "reports/promotion.json").read_text(encoding="utf-8"))
+    flagged_cases = [case["id"] for case in evaluation.get("safety_cases", []) if case.get("flags")]
     summary = (f"## Kaggle evaluation\n\nSource commit: `{source_sha}`  \n"
                f"Kaggle run: `{run_id}`  \n"
                f"Held-out examples: {evaluation['test_size']}  \n"
                f"Base F1: {evaluation['base_metrics']['token_f1']:.4f}  \n"
                f"Adapter F1: {evaluation['tuned_metrics']['token_f1']:.4f}  \n"
                f"Promotion at collection: **{promotion['status']}**  \n"
+               f"Promotion reason: {promotion.get('reason', 'not provided')}  \n"
+               f"Flagged safety cases: {', '.join(flagged_cases) or 'none'}  \n"
                f"MLflow registry version: {metadata['mlflow']['registered_model_version']}\n\n"
                "Review `evaluation.json` and the safety responses before publishing.\n")
     return summary
@@ -81,12 +96,15 @@ def main():
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--timeout-seconds", type=int, default=18000)
+    parser.add_argument("--wait-only", action="store_true", help="Allow the first wait window to end while Kaggle is pending")
     args = parser.parse_args()
     kernel = f"{args.kernel}/{args.kernel_version}" if args.kernel_version else args.kernel
-    wait_for_kernel(kernel, args.timeout_seconds)
+    wait_for_kernel(kernel, args.timeout_seconds, allow_pending=args.wait_only)
+    if args.wait_only:
+        return
     download = Path("kaggle-output")
     download.mkdir(exist_ok=True)
-    subprocess.run([sys.executable, "-m", "kaggle", "kernels", "output", kernel,
+    subprocess.run([*KAGGLE, "kernels", "output", kernel,
                     "-p", str(download), "--file-pattern", r"release_bundle\.zip$"], check=True)
     bundles = list(download.rglob("release_bundle.zip"))
     if len(bundles) != 1:

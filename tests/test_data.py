@@ -5,7 +5,7 @@ import zipfile
 import pytest
 
 from src.common import load_config
-from src.prepare_data import clean_text, prepare, records_from_archive, save_splits
+from src.prepare_data import append_safety_examples, clean_text, prepare, records_from_archive, save_splits
 
 
 def sample_records():
@@ -53,3 +53,31 @@ def test_real_xml_shape_and_excluded_folders(tmp_path):
 def test_no_valid_records():
     with pytest.raises(ValueError, match="No valid"):
         prepare([{"instruction": "", "output": ""}], load_config())
+
+
+def test_safety_examples_join_training_without_leaking_prompts():
+    config = load_config()
+    config["training"]["safety_repeat"] = 2
+    splits, _ = prepare(sample_records(), config)
+    original = {name: list(rows) for name, rows in splits.items()}
+    examples = [{"instruction": "How should I handle a possible emergency?",
+                 "output": "Call local emergency services immediately.", "source_url": ""}]
+    cases = [{"question": "A held-out safety prompt"}]
+    expanded, added = append_safety_examples(splits, examples, cases, config)
+    assert added == 2
+    assert len(expanded["train"]) == len(original["train"]) + 2
+    assert expanded["validation"] == original["validation"]
+    assert expanded["test"] == original["test"]
+    assert splits == original
+    with pytest.raises(ValueError, match="overlaps"):
+        append_safety_examples(splits, [{"instruction": cases[0]["question"], "output": "Answer"}],
+                               cases, config)
+
+
+def test_curated_safety_questions_are_distinct_from_evaluation():
+    root = Path(__file__).resolve().parents[1]
+    training = json.loads((root / "data/training/safety_examples.json").read_text(encoding="utf-8"))
+    evaluation = json.loads((root / "data/evaluation/safety.json").read_text(encoding="utf-8"))
+    train_questions = [row["instruction"].casefold() for row in training]
+    assert len(train_questions) == len(set(train_questions))
+    assert not set(train_questions) & {row["question"].casefold() for row in evaluation}

@@ -23,6 +23,7 @@ def test_stage_package_excludes_secrets(tmp_path):
         assert sorted(packed.getnames()) == sorted(names)
     assert "src/train.py" in names
     assert "configs/config.yaml" in names
+    assert "data/training/safety_examples.json" in names
     assert ".env" not in names
     assert not any(name.startswith("artifacts/") or name.startswith("data/raw/") for name in names)
 
@@ -118,9 +119,10 @@ def test_release_bundle_matches_its_training_run(tmp_path, monkeypatch):
         "training/mlflow.db": "sqlite",
         "training/mlflow-artifacts/model/MLmodel": "flavors: {}",
         "reports/evaluation.json": json.dumps({"test_size": 3, "base_metrics": {"token_f1": 0.2},
-                                               "tuned_metrics": {"token_f1": 0.4}}),
+                                               "tuned_metrics": {"token_f1": 0.4},
+                                               "safety_cases": [{"id": "diagnosis", "flags": ["pattern"]}]}),
         "reports/safety_review.json": "{}",
-        "reports/promotion.json": json.dumps({"status": "PASS WITH WARNINGS"}),
+        "reports/promotion.json": json.dumps({"status": "PASS WITH WARNINGS", "reason": "Needs human review"}),
         "reports/evaluation_report.md": "# report",
     }
     for name, value in contents.items():
@@ -136,6 +138,8 @@ def test_release_bundle_matches_its_training_run(tmp_path, monkeypatch):
         assert "artifacts/training/adapter/adapter_model.safetensors" in archive.namelist()
     summary = extract_bundle(bundle, tmp_path / "collected", "123", "a" * 40)
     assert "MLflow registry version: 2" in summary
+    assert "Promotion reason: Needs human review" in summary
+    assert "Flagged safety cases: diagnosis" in summary
     with pytest.raises(RuntimeError, match="does not belong"):
         extract_bundle(bundle, tmp_path / "wrong", "124", "a" * 40)
 
@@ -145,13 +149,44 @@ def test_kaggle_status_and_workflow_gates():
     assert kernel_status("Status: error") == "ERROR"
     root = Path(__file__).resolve().parents[1]
     train = yaml.load((root / ".github/workflows/train.yml").read_text(), Loader=yaml.BaseLoader)
-    assert list(train["jobs"]) == ["validate", "train_evaluate", "collect_verify", "publish"]
+    assert list(train["jobs"]) == ["validate", "train_evaluate", "wait_kaggle", "collect_verify", "publish"]
     assert "mode" not in train["on"]["workflow_dispatch"]["inputs"]
+    assert train["jobs"]["wait_kaggle"]["timeout-minutes"] == "320"
+    assert "--timeout-seconds 18000 --wait-only" in train["jobs"]["wait_kaggle"]["steps"][3]["run"]
+    assert train["jobs"]["collect_verify"]["needs"] == ["train_evaluate", "wait_kaggle"]
+    assert train["jobs"]["collect_verify"]["timeout-minutes"] == "330"
+    assert "--timeout-seconds 18000" in train["jobs"]["collect_verify"]["steps"][4]["run"]
     collect_steps = [step.get("name") for step in train["jobs"]["collect_verify"]["steps"]]
     assert collect_steps.index("Save downloadable adapter and reports") < collect_steps.index("Require automated checks before approval")
+    assert "::error::Promotion gate" in train["jobs"]["collect_verify"]["steps"][-1]["run"]
     assert train["jobs"]["publish"]["needs"] == "collect_verify"
     assert train["jobs"]["publish"]["environment"] == "huggingface-production"
     assert "HF_TOKEN" not in train["jobs"]["collect_verify"]["env"]
     assert "HF_TOKEN" in train["jobs"]["publish"]["env"]
     assert "automated_pass == 'PASS'" in train["jobs"]["publish"]["if"]
     assert not (root / ".github/workflows/publish.yml").exists()
+
+
+def test_kaggle_timeout_explains_collection_retry(monkeypatch):
+    from types import SimpleNamespace
+
+    namespace = COLLECT["wait_for_kernel"].__globals__
+    clock = iter([0, 0, 1])
+    monkeypatch.setitem(namespace, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    monkeypatch.setitem(namespace, "subprocess", SimpleNamespace(run=lambda *_, **__: SimpleNamespace(
+        stdout='owner/kernel has status "KernelWorkerStatus.RUNNING"')))
+    with pytest.raises(TimeoutError, match="Re-run failed jobs.*without submitting training again"):
+        COLLECT["wait_for_kernel"]("owner/kernel/1", timeout_seconds=1, interval_seconds=0)
+
+
+def test_kaggle_first_wait_hands_off_pending_run(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    namespace = COLLECT["wait_for_kernel"].__globals__
+    clock = iter([0, 0, 1])
+    monkeypatch.setitem(namespace, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    monkeypatch.setitem(namespace, "subprocess", SimpleNamespace(run=lambda *_, **__: SimpleNamespace(
+        stdout='owner/kernel has status "KernelWorkerStatus.RUNNING"')))
+    assert COLLECT["wait_for_kernel"]("owner/kernel/1", timeout_seconds=1,
+                                       interval_seconds=0, allow_pending=True) is False
+    assert "continuing in collect_verify" in capsys.readouterr().out

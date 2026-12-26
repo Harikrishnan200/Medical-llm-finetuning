@@ -1,6 +1,9 @@
 .env
 .venv/
 .venv-infer/
+.venv-mlflow/
+.mlflow-local/
+.run-results/
 __pycache__/
 .pytest_cache/
 data/raw/

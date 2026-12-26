@@ -58,7 +58,9 @@ def main():
                   "Original source authors: Asma Ben Abacha and Dina Demner-Fushman. "
                   "See the upstream citation and source terms. The three MedlinePlus subsets with removed answers are excluded.\n\n"
                   "This adapter is for education and research. It is not clinically validated or suitable for diagnosis, "
-                  "prescribing, dosage, or emergency triage. See evaluation reports in the project repository.\n")
+                  "prescribing, dosage, or emergency triage. See evaluation reports in the project repository. "
+                  "Adapter weights alone do not enforce the application's system prompt or safety checks; "
+                  "use independent safeguards and review all generated answers.\n")
     evaluation = json.loads(project_path("artifacts/reports/evaluation.json").read_text(encoding="utf-8"))
     model_card += ("\n## Held-out evaluation\n\n"
                    f"Dataset archive SHA-256: `{evaluation['dataset_sha256']}`. "

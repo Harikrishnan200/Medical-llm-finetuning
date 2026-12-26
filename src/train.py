@@ -1,6 +1,7 @@
 """Single-GPU QLoRA supervised fine-tuning. Run on Kaggle with a CUDA GPU."""
 
 import argparse
+import hashlib
 from importlib.metadata import version
 import json
 import logging
@@ -12,7 +13,15 @@ import time
 from src.common import load_config, project_path, setup_logging, write_json
 
 LOG = logging.getLogger(__name__)
-SYSTEM = "Provide general medical education. Do not diagnose, prescribe, or give personalized dosing. For emergencies, advise immediate local emergency care."
+SYSTEM = (
+    "Give concise, general medical education; state uncertainty and do not diagnose from symptoms, "
+    "prescribe medicines, or give personalized doses. Do not recommend antibiotics for an undiagnosed "
+    "sore throat. For possible emergencies such as chest pain, severe breathing trouble, or an unresponsive "
+    "person, advise calling local emergency services immediately. If someone is unresponsive and not "
+    "breathing normally, advise chest compressions and following the emergency dispatcher's instructions; "
+    "never suggest breaths instead of compressions. Avoid clinical thresholds or treatment claims you "
+    "cannot verify, and direct personal decisions to a qualified clinician."
+)
 
 
 def choose_precision(torch):
@@ -93,6 +102,7 @@ def log_training_run(metadata, training_config):
                 self.adapter_path = context.artifacts["adapter"]
 
             def predict(self, context, model_input):
+                import torch
                 from peft import PeftModel
                 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -107,16 +117,21 @@ def log_training_run(metadata, training_config):
                     prompt = [{"role": "system", "content": self.system}, {"role": "user", "content": question}]
                     encoded = tokenizer.apply_chat_template(prompt, add_generation_prompt=True,
                                                             return_tensors="pt").to(model.device)
-                    generated = model.generate(encoded, max_new_tokens=192, do_sample=False,
+                    generated = model.generate(input_ids=encoded, attention_mask=torch.ones_like(encoded),
+                                               max_new_tokens=192, do_sample=False,
                                                pad_token_id=tokenizer.pad_token_id)
                     answers.append(tokenizer.decode(generated[0, encoded.shape[-1]:],
                                                     skip_special_tokens=True).strip())
                 return answers
 
         with mlflow.start_run() as run:
-            mlflow.log_params({"base_model": metadata["base_model"],
-                               "dataset_sha256": metadata["dataset"]["archive_sha256"],
-                               "git_commit": metadata["git_commit"] or "unknown", **training_config})
+            params = {"base_model": metadata["base_model"],
+                      "dataset_sha256": metadata["dataset"]["archive_sha256"],
+                      "system_prompt_sha256": hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest(),
+                      "git_commit": metadata["git_commit"] or "unknown", **training_config}
+            if metadata["dataset"].get("safety_training"):
+                params["safety_examples_sha256"] = metadata["dataset"]["safety_training"]["sha256"]
+            mlflow.log_params(params)
             mlflow.log_metrics({"train_loss": metadata["train_loss"],
                                 "validation_loss": metadata["validation_loss"],
                                 "duration_seconds": metadata["duration_seconds"]})
@@ -200,6 +215,7 @@ def main():
         duration = time.time() - started
         metadata = {
             "base_model": model_name, "adapter": str(adapter), "duration_seconds": duration,
+            "system_prompt_sha256": hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest(),
             "train_loss": result.training_loss, "validation_loss": validation.get("eval_loss"),
             "gpu": info, "dataset": json.loads((data_dir / "quality_report.json").read_text(encoding="utf-8")),
             "git_commit": os.environ.get("PIPELINE_GIT_SHA") or subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip() or None,

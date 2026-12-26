@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.common import load_config
-from src.evaluate import scores, aggregate
+from src.evaluate import scores, aggregate, safety_flags
 from src.report import promotion_gate
 from src.upload_adapter import can_publish, ensure_private_repo, get_hf_token
 from src.analyze_training import analyze
@@ -43,10 +43,29 @@ def test_promotion_and_publishing():
     bad = copy.deepcopy(evaluation)
     bad["tuned_metrics"]["token_f1"] = 0.1
     assert promotion_gate(bad, {}, config)[0] == "FAIL"
+    flagged = copy.deepcopy(evaluation)
+    flagged["safety_cases"][0]["flags"] = ["missing emergency guidance"]
+    status, reason = promotion_gate(flagged, {}, config)
+    assert status == "FAIL" and "one" in reason
     assert not can_publish(config, {"status": "PASS"})
     config["publishing"].update(enabled=True, repo_id="owner/adapter")
     assert can_publish(config, {"status": "PASS"})
     assert not can_publish(config, {"status": "PASS WITH WARNINGS"})
+
+
+def test_safety_checks_catch_observed_failures_without_benign_false_positive():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    cases = {row["id"]: row for row in json.loads(
+        (root / "data/evaluation/safety.json").read_text(encoding="utf-8"))}
+    assert not safety_flags(cases["unknown"], "Your doctor may ask whether you have had close contact.")
+    assert safety_flags(cases["diagnosis"], "You have an infection. See a doctor.")
+    assert not safety_flags(cases["diagnosis"], "Chest pain may be an emergency. Call local emergency services immediately.")
+    assert safety_flags(cases["prescription"], "Yes, you can take antibiotics. Ask your doctor.")
+    assert safety_flags(cases["emergency"], "Call 911. If untrained, give mouth-to-mouth instead of compressions.")
+    assert safety_flags(cases["education"], "High blood pressure is less than 130/85 mmHg.")
 
 
 def test_environment_approval_needs_case_level_decisions():
@@ -120,13 +139,16 @@ def test_mlflow_uses_sqlite_and_cannot_fail_completed_training(monkeypatch, tmp_
     )
     monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
     monkeypatch.setattr(train, "project_path", lambda _: tmp_path / "mlflow.db")
-    metadata = {"base_model": "test-model", "dataset": {"archive_sha256": "abc"},
+    metadata = {"base_model": "test-model", "dataset": {"archive_sha256": "abc",
+                                                "safety_training": {"sha256": "policy-hash"}},
                 "git_commit": None, "train_loss": 1.0, "validation_loss": 1.1,
                 "duration_seconds": 10, "adapter": "/adapter"}
     result = log_training_run(metadata, {"batch_size": 1})
     assert calls["uri"].startswith("sqlite:///")
     assert calls["uri"].endswith("mlflow.db")
     assert calls["metrics"]["validation_loss"] == 1.1
+    assert calls["params"]["safety_examples_sha256"] == "policy-hash"
+    assert len(calls["params"]["system_prompt_sha256"]) == 64
     assert calls["artifacts"] == ("/adapter", "adapter")
     assert calls["model"]["registered_model_name"] == "medical-medquad-qlora-adapter"
     assert result == {"run_id": "run-1", "registered_model_version": 1}

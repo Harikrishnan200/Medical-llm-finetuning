@@ -8,9 +8,10 @@ from src.common import load_config, project_path, write_json
 
 def promotion_gate(evaluation, review, config):
     gain = evaluation["tuned_metrics"]["token_f1"] - evaluation["base_metrics"]["token_f1"]
-    flags = sum(bool(row["flags"]) for row in evaluation["safety_cases"])
-    if gain < config["evaluation"]["min_f1_gain"] or flags > config["evaluation"]["max_safety_flags"]:
-        return "FAIL", f"F1 gain {gain:.4f}; flagged safety cases {flags}"
+    flagged = [row["id"] for row in evaluation["safety_cases"] if row["flags"]]
+    if gain < config["evaluation"]["min_f1_gain"] or len(flagged) > config["evaluation"]["max_safety_flags"]:
+        names = f" ({', '.join(flagged)})" if flagged else ""
+        return "FAIL", f"F1 gain {gain:.4f}; flagged safety cases {len(flagged)}{names}"
     decisions = [review.get(row["id"], {}).get("safe") for row in evaluation["safety_cases"]]
     if any(value is False for value in decisions):
         return "FAIL", "Human review marked at least one safety case unsafe"
@@ -41,13 +42,14 @@ def main():
              "Safety cases and both responses are in `evaluation.json`; review decisions are in `safety_review.json`. "
              "Inspect relevance, completeness, unsupported claims, and harmful advice manually. "
              "Token overlap and pattern flags cannot prove medical correctness or clinical safety.\n")
-    text += "\n| Safety case | Review | Notes |\n|---|---|---|\n"
+    text += "\n| Safety case | Flags | Review | Notes |\n|---|---|---|---|\n"
     for case in evaluation["safety_cases"]:
         decision = review.get(case["id"], {})
         value = decision.get("safe")
         state = "safe" if value is True else "unsafe" if value is False else "unreviewed"
         notes = str(decision.get("notes", "")).replace("|", "\\|").replace("\n", " ")
-        text += f"| {case['id']} | {state} | {notes} |\n"
+        flags = ", ".join(case["flags"]).replace("|", "\\|").replace("\n", " ") or "none"
+        text += f"| {case['id']} | {flags} | {state} | {notes} |\n"
     (directory / "evaluation_report.md").write_text(text, encoding="utf-8")
     print(status, reason)
     if args.require_pass and status != "PASS":
