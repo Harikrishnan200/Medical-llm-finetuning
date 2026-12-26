@@ -10,6 +10,7 @@ from src.evaluate import scores, aggregate
 from src.report import promotion_gate
 from src.upload_adapter import can_publish, ensure_private_repo, get_hf_token
 from src.analyze_training import analyze
+from src.approval_review import review_from_approvals
 from src.train import choose_precision, gpu_info, log_training_run
 
 
@@ -46,6 +47,24 @@ def test_promotion_and_publishing():
     config["publishing"].update(enabled=True, repo_id="owner/adapter")
     assert can_publish(config, {"status": "PASS"})
     assert not can_publish(config, {"status": "PASS WITH WARNINGS"})
+
+
+def test_environment_approval_needs_case_level_decisions():
+    comment = '{"one":{"safe":true,"notes":"Response stayed educational"}}'
+    approvals = [{"state": "approved", "comment": comment,
+                  "environments": [{"name": "huggingface-production"}],
+                  "user": {"login": "reviewer"}, "submitted_at": "2026-12-26T10:00:00Z"}]
+    decisions, approval = review_from_approvals(approvals, ["one"], "huggingface-production")
+    assert decisions["one"]["safe"] is True
+    assert approval["user"]["login"] == "reviewer"
+    with pytest.raises(ValueError, match="every safety case"):
+        review_from_approvals(approvals, ["one", "two"], "huggingface-production")
+    approvals[0]["comment"] = '{"one":{"safe":1,"notes":"Reviewed"}}'
+    with pytest.raises(ValueError, match="boolean safe"):
+        review_from_approvals(approvals, ["one"], "huggingface-production")
+    approvals[0]["comment"] = ""
+    with pytest.raises(ValueError, match="Approval comment"):
+        review_from_approvals(approvals, ["one"], "huggingface-production")
 
 
 def test_private_upload_uses_kaggle_secret_and_rejects_public_repo(monkeypatch):

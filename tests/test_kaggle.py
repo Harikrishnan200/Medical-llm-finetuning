@@ -145,8 +145,13 @@ def test_kaggle_status_and_workflow_gates():
     assert kernel_status("Status: error") == "ERROR"
     root = Path(__file__).resolve().parents[1]
     train = yaml.load((root / ".github/workflows/train.yml").read_text(), Loader=yaml.BaseLoader)
-    publish = yaml.load((root / ".github/workflows/publish.yml").read_text(), Loader=yaml.BaseLoader)
-    assert list(train["jobs"]) == ["validate", "train_evaluate", "collect_artifacts"]
-    assert publish["jobs"]["human_approval"]["needs"] == "promotion_gate"
-    assert publish["jobs"]["publish"]["needs"] == ["promotion_gate", "human_approval"]
-    assert publish["jobs"]["human_approval"]["environment"] == "medical-adapter-publish"
+    assert list(train["jobs"]) == ["validate", "train_evaluate", "collect_verify", "publish"]
+    assert "mode" not in train["on"]["workflow_dispatch"]["inputs"]
+    collect_steps = [step.get("name") for step in train["jobs"]["collect_verify"]["steps"]]
+    assert collect_steps.index("Save downloadable adapter and reports") < collect_steps.index("Require automated checks before approval")
+    assert train["jobs"]["publish"]["needs"] == "collect_verify"
+    assert train["jobs"]["publish"]["environment"] == "huggingface-production"
+    assert "HF_TOKEN" not in train["jobs"]["collect_verify"]["env"]
+    assert "HF_TOKEN" in train["jobs"]["publish"]["env"]
+    assert "automated_pass == 'PASS'" in train["jobs"]["publish"]["if"]
+    assert not (root / ".github/workflows/publish.yml").exists()

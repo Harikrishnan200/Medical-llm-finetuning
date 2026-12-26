@@ -1,4 +1,4 @@
-name: Validate and train on Kaggle
+name: Medical LLM CI/CD
 on:
   push:
     paths:
@@ -24,16 +24,13 @@ on:
       - '.github/workflows/*.yml'
   workflow_dispatch:
     inputs:
-      queue_training:
-        description: Train and collect a Kaggle GPU run after validation
-        type: boolean
-        default: false
       replace_existing_code:
         description: Replace legacy files in the existing private Kaggle code dataset
         type: boolean
         default: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: medquad-kaggle-training
   cancel-in-progress: false
@@ -48,9 +45,10 @@ jobs:
       - run: python -m pip install -r requirements-ci.txt
       - run: python -m pytest -q
       - run: python -m compileall -q src kaggle
+      - run: python -c "from src.common import load_config; load_config(); print('Configuration valid')"
   train_evaluate:
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && inputs.queue_training == true
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       kernel_version: ${{ steps.queue.outputs.kernel_version }}
@@ -75,11 +73,13 @@ jobs:
       - name: Submit GPU notebook
         id: queue
         run: python kaggle/launch.py
-  collect_artifacts:
+  collect_verify:
     needs: train_evaluate
     runs-on: ubuntu-latest
     timeout-minutes: 330
     environment: Mediacal-llm-finetuning-common
+    outputs:
+      automated_pass: ${{ steps.gate.outputs.automated_pass }}
     env:
       KAGGLE_USERNAME: ${{ vars.KAGGLE_USERNAME }}
       KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
@@ -88,16 +88,66 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install kaggle python-dotenv six
+      - run: python -m pip install -r requirements-ci.txt
+      - run: python -m pip install kaggle six
       - name: Wait for Kaggle and collect the matched run
         run: |
           python kaggle/collect.py --kernel "$KAGGLE_USERNAME/medical-medquad-qlora" \
             --kernel-version "${{ needs.train_evaluate.outputs.kernel_version }}" \
             --run-id "$GITHUB_RUN_ID" --source-sha "$GITHUB_SHA"
-      - name: Save adapter, MLflow registry and reports
+      - name: Run promotion gate and display evaluation
+        id: gate
+        run: |
+          python -m src.report --config artifacts/training/config.json
+          python -c 'import json; from pathlib import Path; status=json.loads(Path("artifacts/reports/promotion.json").read_text())["status"]; print("automated_pass=" + ("FAIL" if status == "FAIL" else "PASS"))' >> "$GITHUB_OUTPUT"
+          cat artifacts/reports/evaluation_report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "Review every safety response in the downloadable artifact. Fill in artifacts/reports/safety_review.json and paste its JSON into the environment approval comment. Each case needs safe and notes." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save downloadable adapter and reports
         uses: actions/upload-artifact@v4
         with:
           name: medquad-release
           path: artifacts/
           if-no-files-found: error
           retention-days: 30
+      - name: Require automated checks before approval
+        env:
+          AUTOMATED_PASS: ${{ steps.gate.outputs.automated_pass }}
+        run: test "$AUTOMATED_PASS" = "PASS"
+  publish:
+    needs: collect_verify
+    if: github.event_name == 'workflow_dispatch' && needs.collect_verify.outputs.automated_pass == 'PASS' && vars.PUBLISH_APPROVAL_CONFIGURED == 'true'
+    runs-on: ubuntu-latest
+    environment: huggingface-production
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-ci.txt 'huggingface_hub>=0.30,<1'
+      - uses: actions/download-artifact@v4
+        with:
+          name: medquad-release
+          path: artifacts
+      - name: Record case-level decisions from approval comment
+        run: |
+          python -c 'import json, os; from pathlib import Path; m=json.loads(Path("artifacts/training/run_manifest.json").read_text()); assert m == {"github_run_id": os.environ["GITHUB_RUN_ID"], "source_sha": os.environ["GITHUB_SHA"]}, "Artifact identity mismatch"'
+          python -m src.approval_review
+      - name: Recheck PASS after safety review
+        run: |
+          python -m src.report --config artifacts/training/config.json --require-pass
+      - name: Save approval and final promotion decision
+        uses: actions/upload-artifact@v4
+        with:
+          name: approved-review
+          path: |
+            artifacts/reports/safety_review.json
+            artifacts/reports/review_provenance.json
+            artifacts/reports/promotion.json
+            artifacts/reports/evaluation_report.md
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload approved adapter to private Hugging Face repo
+        run: python -m src.upload_adapter --config artifacts/training/config.json --require-pass

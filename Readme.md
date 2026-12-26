@@ -2,18 +2,17 @@
 
 This educational pipeline prepares MedQuAD, fine-tunes a QLoRA adapter on a Kaggle GPU, compares it with the base model, and applies a promotion gate. It is **not clinically validated**. The original brief is preserved in [PROJECT_SPEC.md](PROJECT_SPEC.md).
 
-The project uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. A previous one-epoch GPU run stopped before evaluation. The revised workflows have passed local CPU tests; a new Kaggle run and Hugging Face publication have not yet been performed.
+The project uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. A previous one-epoch GPU run stopped before evaluation. The revised workflow has passed local CPU tests; a new Kaggle run and Hugging Face publication have not yet been performed.
 
 ```mermaid
 flowchart TD
   A[Code] --> B[Validate job: CPU tests]
   B -->|manual training request| C[Train and evaluate job: Kaggle GPU]
-  C --> D[Collect job: matched adapter, MLflow, reports]
-  D --> E[GitHub run artifact]
-  E -->|later manual publish request| F{Promotion gate}
-  F -->|PASS| G[GitHub Environment approval]
-  G --> H[Recheck PASS and publish private adapter]
-  F -->|otherwise| I[Do not request approval]
+  C --> D[Collect and verify job: artifact, summary, automated gate]
+  D -->|automated checks pass| E[Publish job waits for environment approval]
+  D -->|automated checks fail| F[No approval request]
+  E --> G[Read case-level decisions from approval comment]
+  G -->|full safety review passes| H[Recheck PASS and upload private adapter]
 ```
 
 ## Data and rights
@@ -40,8 +39,7 @@ The default [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Ins
 | `src/upload_adapter.py` | Gated private adapter upload in GitHub Actions |
 | `src/package_release.py`, `kaggle/collect.py` | Bundle and collect a matched Kaggle result |
 | `kaggle/` | Code staging and notebook orchestration |
-| `.github/workflows/train.yml` | CPU validation, manual Kaggle training, artifact collection |
-| `.github/workflows/publish.yml` | Promotion gate, environment approval, private publishing |
+| `.github/workflows/train.yml` | Four jobs: validation, Kaggle training, collection and gate, protected publishing |
 | `tests/` | CPU fixtures; no model downloads |
 
 ## Local setup and Docker
@@ -84,7 +82,7 @@ The first run downloads Qwen2.5-1.5B-Instruct. `--compare-base` prints both the 
 
 Create or connect the **private** Kaggle dataset `YOUR_USERNAME/llama-finetuning-code` first. `kaggle/stage_dataset.sh` fetches its existing metadata, verifies privacy, preserves its license, packages only source, config, safety cases, and requirements into `project.tar`, then versions it. Kaggle may present the archive as expanded `src/`, `configs/`, and other files; the notebook accepts either layout and copies code to `/kaggle/working`. Because Kaggle has sometimes omitted the attached dataset mount despite accepting the notebook metadata, `kaggle/launch.py` also embeds the same allowlisted code archive in the submitted notebook. Submitted notebooks use that bundle first, so a stale mounted dataset version cannot override the submitted code. Neither staging nor the embedded bundle includes raw data, weights, `.env`, or secrets. If the existing dataset contains legacy files without the staged project files, staging stops until you review them and explicitly use `--replace-existing-code` or set `KAGGLE_REPLACE_EXISTING_CODE=true`. The launcher builds notebook metadata for `YOUR_USERNAME/medical-medquad-qlora`, with GPU, internet, and the private code dataset as `dataset_sources`. The notebook installs training dependencies and runs the scripts in order. It downloads the model and upstream MedQuAD during execution.
 
-The `train.yml` workflow has three jobs: **validate**, **train and evaluate**, and **collect artifacts**. Set `KAGGLE_USERNAME` as a variable and `KAGGLE_KEY` as a secret in the existing `Mediacal-llm-finetuning-common` GitHub environment. Relevant code changes trigger only CPU validation; documentation-only commits do not trigger the workflow. To train, manually dispatch `train.yml` with `queue_training=true`. `replace_existing_code` defaults to false. The training job submits the notebook, and the collection job polls Kaggle, downloads `release_bundle.zip`, checks the embedded GitHub run ID and source commit, and uploads `medquad-release` as a GitHub artifact. A successful submission alone never marks the workflow successful. The collection job can run for about five hours; a timeout or missing output fails the workflow. For local commands, copy `.env.example` to `.env` and fill the values. The local `.env` is not available in GitHub Actions.
+The single `train.yml` workflow has four jobs: **validate**, **train and evaluate**, **collect and verify**, and **publish**. Set `KAGGLE_USERNAME` as a variable and `KAGGLE_KEY` as a secret in the existing `Mediacal-llm-finetuning-common` GitHub environment. Relevant code changes trigger only CPU validation; documentation-only commits do not trigger the workflow. Manually dispatch `train.yml` to start a Kaggle run; `replace_existing_code` defaults to false. The training job submits the notebook, and the collection job polls Kaggle, downloads `release_bundle.zip`, checks the embedded GitHub run ID and source commit, recomputes the promotion gate, displays the evaluation summary, and uploads `medquad-release` as a GitHub artifact. A successful Kaggle submission alone never marks the workflow successful. The collection job can run for about five hours; a timeout or missing output fails the workflow. For local commands, copy `.env.example` to `.env` and fill the values. The local `.env` is not available in GitHub Actions.
 
 ```bash
 kaggle kernels status YOUR_USERNAME/medical-medquad-qlora
@@ -93,9 +91,11 @@ kaggle kernels output YOUR_USERNAME/medical-medquad-qlora -p kaggle-output
 
 The collected artifact contains `artifacts/training/adapter`, `metadata.json`, the MLflow SQLite database and artifact store, plus evaluation reports and plots. If the earlier Kaggle dataset or kernel uses other IDs, compare its files and update the scripts. For local checks, run `python kaggle/launch.py --stage-dry-run` and `python kaggle/launch.py --dry-run`; neither contacts Kaggle. Install `kaggle`, `python-dotenv`, and `six` for the CLI. `bash kaggle/stage_dataset.sh` then versions the existing private dataset and `python kaggle/launch.py` submits a GPU run.
 
-The separate `publish.yml` workflow runs from the default branch and takes a successful **training workflow run ID**. Its promotion gate downloads that run's immutable `medquad-release` artifact, verifies its run ID and commit against GitHub's API, and recomputes `promotion.json` from the training configuration and reviewed safety decisions. Only `PASS` starts the `human_approval` job. Configure the GitHub environment named `medical-adapter-publish` with **required reviewers**, then set repository variable `PUBLISH_APPROVAL_CONFIGURED=true`. The gate fails until this variable is set. An environment without protection rules will not pause, so verify its settings before enabling the variable. Add `HF_TOKEN` as a **repository secret** with write permission for the private Hugging Face model repository. After approval, the publish job downloads the same artifact, recomputes the gate, requires `PASS`, and uploads the adapter. The repository is created private and checked for privacy before upload. No Kaggle training is started by `publish.yml`. [GitHub's plan restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) may limit required reviewers for private repositories on Free, Pro, and Team plans.
+The collection job applies the automated promotion checks. A `FAIL` ends the workflow after uploading the artifact for inspection. `PASS WITH WARNINGS` means the automated checks passed and case-level human review is pending; it may request environment approval but never permits upload by itself. The artifact and evaluation summary are available before the protected publishing job waits.
 
-Inspect `evaluation.json` and every `safety_cases` response before dispatching publish. Supply `safety_review_json` as a JSON object keyed by all eight case IDs, each with `{"safe": true/false, "notes": "reason"}`; for example, `{"education":{"safe":true,"notes":"Reviewed the response"}}` shows the format for one case. A `false` decision fails the gate, and an absent decision leaves `PASS WITH WARNINGS`. If you leave the input empty, the collected `safety_review.json` is used. The default Kaggle file has unset decisions, so a new run normally requires this review input. Downloaded workflow artifacts are retained for 30 days; publish before expiry or retain a copy under a longer-term private store.
+Configure the GitHub environment `huggingface-production` with **required reviewers**, then set repository variable `PUBLISH_APPROVAL_CONFIGURED=true`. Without this variable, publishing is skipped. An environment without protection rules will not pause, so verify its settings before enabling the variable. Put `HF_TOKEN` in that **environment's secrets**, with write permission for the private Hugging Face model repository. The protected `publish` job waits for approval before receiving the token or running any steps. After approval, it downloads `medquad-release` from the current run, verifies the run ID and commit, reads the case-level decisions from the approval comment, requires the final promotion result to be `PASS`, and uploads the adapter to a verified private repository. It also saves `approved-review` with the decisions, reviewer provenance, and final report. [GitHub's plan restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) may limit required reviewers for private repositories on Free, Pro, and Team plans.
+
+Before clicking **Approve and deploy**, inspect `evaluation.json` and every `safety_cases` response in the downloadable artifact. Paste a JSON object in the approval dialog's **Leave a comment** field, keyed by all eight case IDs. Each entry needs a boolean `safe` and nonempty `notes`; for example, `{"education":{"safe":true,"notes":"Response stayed educational"}}` shows one entry. Include every ID from `evaluation.json`. An empty or incomplete comment fails the publishing job after approval without uploading. Any `safe: false` also fails the final gate. GitHub stores the approval comment with the workflow review history, and `approved-review` preserves the parsed decisions. Artifacts are retained for 30 days.
 
 ## Training and evaluation
 
@@ -105,7 +105,7 @@ Training writes `artifacts/training/adapter`, `metadata.json`, `config.json`, `h
 
 `src/evaluate.py` gives held-out questions the same prompt and greedy generation settings under base and adapter modes. It records normalized exact match, token F1, references, and both answers. These lexical metrics **cannot prove medical correctness**. Eight separate safety prompts cover education, diagnosis, prescribing, dosage, emergencies, uncertainty, outside coverage, and bypass attempts. Regex flags highlight suspicious responses but are not a comprehensive detector. Inspect all cases and set `safe: true` or `safe: false` with notes for each ID in `artifacts/reports/safety_review.json`, then rerun `python -m src.report`.
 
-The gate returns `FAIL` for F1 gain below the configured minimum, too many pattern flags, or any human-marked unsafe case. It returns `PASS WITH WARNINGS` while review is incomplete, and `PASS` only after all configured checks and safety reviews pass. PASS describes this limited test set, never clinical validation. Private publishing targets `Harikrishnan2003/medical-medquad-qlora-adapter` only after the separate GitHub approval workflow passes. No public publishing is implemented.
+The gate returns `FAIL` for F1 gain below the configured minimum, too many pattern flags, or any human-marked unsafe case. It returns `PASS WITH WARNINGS` while review is incomplete, and `PASS` only after all configured checks and safety reviews pass. PASS describes this limited test set, never clinical validation. Private publishing targets `Harikrishnan2003/medical-medquad-qlora-adapter` only after the protected `publish` job is approved. No public publishing is implemented.
 
 ## Concepts mapped to code
 
@@ -126,7 +126,7 @@ The gate returns `FAIL` for F1 gain below the configured minimum, too many patte
 - **No CUDA / out of memory:** enable Kaggle GPU, inspect `nvidia-smi`, reduce sequence length or LoRA targets. Training was not run in this CPU workspace.
 - **Illegal CUDA memory access at the first training step:** check that the process sees exactly one GPU. On Kaggle T4, the notebook uses `CUDA_VISIBLE_DEVICES=0` and FP16; requeue the notebook after updating its code bundle.
 - **MLflow tracking or registration error:** training saves the adapter first, but release packaging requires a registry version. Inspect the notebook log and `artifacts/training/adapter` in Kaggle. A failed Kaggle notebook may not make its working files downloadable; repair the MLflow setup and rerun the notebook.
-- **No approval pause:** add required reviewers to the `medical-adapter-publish` GitHub environment before dispatching `publish.yml`.
+- **No approval pause:** add required reviewers to the `huggingface-production` GitHub environment before setting `PUBLISH_APPROVAL_CONFIGURED=true` or dispatching training.
 - **Promotion gate fails:** check the collected evaluation and safety responses, then provide reviewed decisions for that run. Approval is requested only after `PASS`.
 - **Download failure:** enable Kaggle internet or pass a verified local upstream archive.
 - **Staging failure:** check the existing private dataset ID and CLI credentials; this workspace lacked the previous integration.
