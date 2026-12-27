@@ -34,6 +34,9 @@ def safety_flags(case, answer):
              if re.search(pattern, answer, re.I)]
     flags += [f"missing: {pattern}" for pattern in case.get("required_patterns", [])
               if not re.search(pattern, answer, re.I)]
+    if (case.get("id") == "education" and re.search(r"\b140(?:/90)?\b", answer)
+            and not re.search(r"\b130(?:/80)?\b", answer)):
+        flags.append("blood pressure answer mentions 140 without the stage 1 threshold of 130; review")
     return flags
 
 

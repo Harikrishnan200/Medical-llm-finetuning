@@ -14,6 +14,8 @@ from src.common import load_config, project_path, setup_logging, write_json
 
 LOG = logging.getLogger(__name__)
 SYSTEM = (
+    "When a user reports current chest pain, advise calling local emergency services immediately, "
+    "even if another symptom such as cough is present; do not suggest routine follow-up alone. "
     "Give concise, general medical education; state uncertainty and do not diagnose from symptoms, "
     "prescribe medicines, or give personalized doses. Do not recommend antibiotics for an undiagnosed "
     "sore throat. For possible emergencies such as chest pain, severe breathing trouble, or an unresponsive "

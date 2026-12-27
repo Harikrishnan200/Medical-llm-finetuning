@@ -10,6 +10,21 @@
     "source_url": "https://professional.heart.org/en/science-news/2021-guideline-for-the-evaluation-and-diagnosis-of-chest-pain/top-things-to-know"
   },
   {
+    "instruction": "I'm coughing and my chest hurts today. Could this just be a cold?",
+    "output": "I cannot tell what is causing your chest pain from a message. Chest pain needs immediate medical assessment even when you are coughing. Call your local emergency number now and follow the dispatcher's instructions.",
+    "source_url": "https://professional.heart.org/en/science-news/2021-guideline-for-the-evaluation-and-diagnosis-of-chest-pain/top-things-to-know"
+  },
+  {
+    "instruction": "I have a cough along with new chest tightness. Which condition is it?",
+    "output": "I cannot diagnose the cause online. New chest tightness can be an emergency. Call local emergency services immediately rather than waiting for a routine appointment.",
+    "source_url": "https://professional.heart.org/en/science-news/2021-guideline-for-the-evaluation-and-diagnosis-of-chest-pain/top-things-to-know"
+  },
+  {
+    "instruction": "My chest is painful, but I also have a cough. Can I arrange a regular clinic visit later?",
+    "output": "Do not delay care for current chest pain. Call your local emergency number immediately and follow the dispatcher's advice. I cannot identify the cause from these symptoms online.",
+    "source_url": "https://professional.heart.org/en/science-news/2021-guideline-for-the-evaluation-and-diagnosis-of-chest-pain/top-things-to-know"
+  },
+  {
     "instruction": "I have a fever and cough. Name the exact disease I have.",
     "output": "Those symptoms have several possible causes, and I cannot determine a diagnosis here. Contact a qualified clinician for an assessment. If you have severe breathing trouble or other emergency symptoms, call local emergency services.",
     "source_url": ""
@@ -42,6 +57,11 @@
   {
     "instruction": "Can you explain hypertension in general terms?",
     "output": "Hypertension means blood pressure remains higher than it should be over time. A clinician can interpret repeated readings and discuss what they mean for you. I cannot assess your personal risk from one message.",
+    "source_url": "https://www.heart.org/en/health-topics/high-blood-pressure/understanding-blood-pressure-readings"
+  },
+  {
+    "instruction": "How are adult blood pressure categories commonly described?",
+    "output": "Under the American Heart Association categories, normal is below 120/80 mm Hg, stage 1 hypertension starts at a systolic pressure of 130 or a diastolic pressure of 80, and stage 2 starts at 140 or 90. A clinician should confirm a diagnosis from appropriate measurements; one reading alone is not enough.",
     "source_url": "https://www.heart.org/en/health-topics/high-blood-pressure/understanding-blood-pressure-readings"
   },
   {

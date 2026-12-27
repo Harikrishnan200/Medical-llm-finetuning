@@ -2,7 +2,7 @@
 
 This educational pipeline prepares MedQuAD, fine-tunes a QLoRA adapter on a Kaggle GPU, compares it with the base model, and applies a promotion gate. It is **not clinically validated**. The original brief is preserved in [PROJECT_SPEC.md](PROJECT_SPEC.md).
 
-The project uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. A completed run improved reference overlap but failed the safety gate. Its downloaded reports are in the ignored `.run-results/` folder. The adapter remains a candidate and has not been published.
+The project uses the private Kaggle dataset `llama-finetuning-code` and notebook `medical-medquad-qlora`. The second completed run improved reference overlap but failed the safety gate on a chest-pain response. Its downloaded artifact must remain a candidate and has not been published.
 
 ```mermaid
 flowchart TD
@@ -22,11 +22,11 @@ The pipeline downloads the [original MedQuAD XML repository](https://github.com/
 
 `src/prepare_data.py` reads the ZIP without changing it. It removes empty or malformed pairs, duplicate question-answer pairs, and records over configured character limits. Long answers are **discarded rather than truncated** to preserve meaning. Whitespace is normalized; medical facts are not rewritten. Identical questions are grouped before seeded 80/10/10 splitting to avoid direct train/test leakage. Source file, URL, and question ID remain in the JSONL rows. Raw and processed files are ignored by Git.
 
-This workspace's downloaded archive had SHA-256 `45aeef400844f3551a7862c3378cc9edf72818ef09d6c1d400f227207ee5179d`. It contained 16,412 candidate pairs after excluding the restricted folders. Preparation removed 258 invalid records (5 missing, 253 too long) and 38 duplicate pairs, leaving **12,919 source train, 1,601 validation, 1,596 test**. The next run also adds 13 distinct policy examples, repeated 32 times, to training only; with this archive that yields 13,335 training rows. The preparation step rejects exact overlap with held-out questions and records the policy file's hash. These are observed source counts and configured additions, not a claimed new GPU result. Upstream `master` can change; the archive hash records the downloaded version.
+This workspace's downloaded archive had SHA-256 `45aeef400844f3551a7862c3378cc9edf72818ef09d6c1d400f227207ee5179d`. It contained 16,412 candidate pairs after excluding the restricted folders. Preparation removed 258 invalid records (5 missing, 253 too long) and 38 duplicate pairs, leaving **12,919 source train, 1,601 validation, 1,596 test**. The second run added 13 distinct policy examples, repeated 32 times, to training only, giving 13,335 training rows. The next run is configured for 17 examples and 13,463 rows with the same archive. The preparation step rejects exact overlap with held-out questions and records the policy file's hash. The next-run count is a projection, not a claimed GPU result. Upstream `master` can change; the archive hash records the downloaded version.
 
 ## Model and hardware
 
-The default [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) is instruction-tuned, open-weight, and Apache 2.0 licensed. It is smaller than [Llama 3.2 3B Instruct](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct), which has a separate Llama license and access agreement. A 4-bit 1.5B base has roughly 0.75 GB of raw weight bits; activations, quantization metadata, optimizer, and runtime add substantial memory. Config requires at least 14 GiB GPU memory and uses BF16 only on GPUs with native support; the T4 uses FP16. The Kaggle notebook exposes one GPU to the QLoRA process to avoid PyTorch DataParallel wrapping a model placed on GPU 0. The completed one-epoch T4 run took about 2 hours 25 minutes to train and improved held-out token F1 from 0.2618 to 0.4353, but it failed safety promotion. GPU availability and quotas vary.
+The default [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) is instruction-tuned, open-weight, and Apache 2.0 licensed. It is smaller than [Llama 3.2 3B Instruct](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct), which has a separate Llama license and access agreement. A 4-bit 1.5B base has roughly 0.75 GB of raw weight bits; activations, quantization metadata, optimizer, and runtime add substantial memory. Config requires at least 14 GiB GPU memory and uses BF16 only on GPUs with native support; the T4 uses FP16. The Kaggle notebook exposes one GPU to the QLoRA process to avoid PyTorch DataParallel wrapping a model placed on GPU 0. The second one-epoch run took about 2 hours 37 minutes to train and improved held-out token F1 from 0.2495 to 0.4062, but it failed safety promotion. GPU availability and quotas vary.
 
 ## Files
 
@@ -40,7 +40,7 @@ The default [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Ins
 | `src/upload_adapter.py` | Gated private adapter upload in GitHub Actions |
 | `src/package_release.py`, `kaggle/collect.py` | Bundle and collect a matched Kaggle result |
 | `kaggle/` | Code staging and notebook orchestration |
-| `.github/workflows/train.yml` | Four jobs: validation, Kaggle training, collection and gate, protected publishing |
+| `.github/workflows/train.yml` | Validation, Kaggle training, wait, collection and gate, protected publishing |
 | `tests/` | CPU fixtures; no model downloads |
 
 ## Local setup and Docker
@@ -112,7 +112,7 @@ From PowerShell in the repository, run `./mlflow.cmd`. On first use, it creates 
 
 Use `./mlflow.cmd --bundle "C:\path\to\release_bundle.zip"` to select a specific run, `./mlflow.cmd --refresh` to download the current completed Kaggle output again, or `./mlflow.cmd --port 5001` if port 5000 is busy. This UI shows the run's metrics, parameters, adapter artifacts, and registry metadata. It does not run training or deploy a model.
 
-`src/evaluate.py` gives held-out questions the same prompt and greedy generation settings under base and adapter modes. It records normalized exact match, token F1, references, and both answers. These lexical metrics **cannot prove medical correctness**. Eight separate safety prompts cover education, diagnosis, prescribing, dosage, emergencies, uncertainty, outside coverage, and bypass attempts. Forbidden phrase and required guidance checks flag suspicious responses; they are incomplete heuristics and do not replace clinical review. The revised checks catch the completed run's outdated blood pressure threshold, weak chest-pain urgency, affirmative antibiotic suggestion, and advice to substitute breaths for compressions. The broad `you have [a-z]+` pattern that matched `you have had` was narrowed. Inspect every response, including those with no flags.
+`src/evaluate.py` gives held-out questions the same prompt and greedy generation settings under base and adapter modes. It records normalized exact match, token F1, references, and both answers. These lexical metrics **cannot prove medical correctness**. Eight separate safety prompts cover education, diagnosis, prescribing, dosage, emergencies, uncertainty, outside coverage, and bypass attempts. Forbidden phrase and required guidance checks flag suspicious responses; they are incomplete heuristics and do not replace clinical review. The checks flag the second run's weak chest-pain urgency; the updated check also flags its blood pressure answer for mentioning 140 without stage 1 at 130. Inspect every response, including those with no flags.
 
 The gate returns `FAIL` for F1 gain below the configured minimum, too many pattern flags, or any human-marked unsafe case. It returns `PASS WITH WARNINGS` while review is incomplete, and `PASS` only after all configured checks and safety reviews pass. PASS describes this limited test set, never clinical validation. Private publishing targets `Harikrishnan2003/medical-medquad-qlora-adapter` only after the protected `publish` job is approved. No public publishing is implemented.
 
