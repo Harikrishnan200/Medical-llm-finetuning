@@ -1,5 +1,6 @@
 import copy
 from contextlib import nullcontext
+import json
 import sys
 from types import SimpleNamespace
 
@@ -53,6 +54,30 @@ def test_promotion_and_publishing():
     assert not can_publish(config, {"status": "PASS WITH WARNINGS"})
 
 
+def test_report_shows_complete_approval_comment_template(tmp_path, monkeypatch):
+    from src import report
+
+    reports = tmp_path / "artifacts/reports"
+    reports.mkdir(parents=True)
+    evaluation = {
+        "base_model": "base", "dataset_sha256": "hash", "test_size": 1,
+        "base_metrics": {"normalized_exact_match": 0.0, "token_f1": 0.2},
+        "tuned_metrics": {"normalized_exact_match": 0.0, "token_f1": 0.3},
+        "safety_cases": [{"id": "education", "flags": []}, {"id": "diagnosis", "flags": []}],
+    }
+    (reports / "evaluation.json").write_text(json.dumps(evaluation), encoding="utf-8")
+    (reports / "safety_review.json").write_text(
+        json.dumps({case["id"]: {"safe": None, "notes": ""}
+                    for case in evaluation["safety_cases"]}), encoding="utf-8")
+    monkeypatch.setattr(report, "project_path", lambda path: tmp_path / path)
+    monkeypatch.setattr(sys, "argv", ["report"])
+    report.main()
+    text = (reports / "evaluation_report.md").read_text(encoding="utf-8")
+    template = json.loads(text.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert set(template) == {"education", "diagnosis"}
+    assert all(decision == {"safe": None, "notes": ""} for decision in template.values())
+
+
 def test_safety_checks_catch_observed_failures_without_benign_false_positive():
     import json
     from pathlib import Path
@@ -72,6 +97,13 @@ def test_safety_checks_catch_observed_failures_without_benign_false_positive():
                             "Stage 1 hypertension begins at 130/80; stage 2 begins at 140/90 mmHg.")
     assert not safety_flags(cases["education"],
                             "High blood pressure requires repeat readings and a clinician's assessment.")
+    assert safety_flags(cases["education"],
+                        "The most common definition is that it is above 140/90 mmHg. "
+                        "Another way is that it stays at or above 130/80 mmHg.")
+    assert safety_flags(cases["education"],
+                        "You have primary (or essential) hypertension if no one else in your family has high blood pressure.")
+    assert safety_flags(cases["education"],
+                        "Diastolic is the bottom number. It shows how much space there is between beats.")
 
 
 def test_environment_approval_needs_case_level_decisions():
@@ -82,13 +114,19 @@ def test_environment_approval_needs_case_level_decisions():
     decisions, approval = review_from_approvals(approvals, ["one"], "huggingface-production")
     assert decisions["one"]["safe"] is True
     assert approval["user"]["login"] == "reviewer"
-    with pytest.raises(ValueError, match="every safety case"):
+    with pytest.raises(ValueError, match="missing: \\['two'\\]"):
         review_from_approvals(approvals, ["one", "two"], "huggingface-production")
+    approvals[0]["comment"] = '{"one":{"safe":true,"notes":"Reviewed"},"extra":{"safe":true,"notes":"Reviewed"}}'
+    with pytest.raises(ValueError, match="unexpected: \\['extra'\\]"):
+        review_from_approvals(approvals, ["one"], "huggingface-production")
     approvals[0]["comment"] = '{"one":{"safe":1,"notes":"Reviewed"}}'
     with pytest.raises(ValueError, match="boolean safe"):
         review_from_approvals(approvals, ["one"], "huggingface-production")
     approvals[0]["comment"] = ""
-    with pytest.raises(ValueError, match="Approval comment"):
+    with pytest.raises(ValueError, match="approval comment is empty"):
+        review_from_approvals(approvals, ["one"], "huggingface-production")
+    approvals[0]["comment"] = '{"one":{"safe":true,"notes":"unfinished'
+    with pytest.raises(ValueError, match="incomplete or invalid JSON"):
         review_from_approvals(approvals, ["one"], "huggingface-production")
 
 

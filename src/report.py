@@ -50,6 +50,13 @@ def main():
         notes = str(decision.get("notes", "")).replace("|", "\\|").replace("\n", " ")
         flags = ", ".join(case["flags"]).replace("|", "\\|").replace("\n", " ") or "none"
         text += f"| {case['id']} | {flags} | {state} | {notes} |\n"
+    text += ("\n## Environment approval comment\n\n"
+             "Before approving, review every response in `evaluation.json`. Replace each `null` "
+             "with `true` or `false` and write a specific, nonempty note. Paste the complete JSON "
+             "into GitHub's **Leave a comment** field; `false` prevents publishing.\n\n```json\n")
+    text += json.dumps({case["id"]: review.get(case["id"], {"safe": None, "notes": ""})
+                        for case in evaluation["safety_cases"]}, separators=(",", ":"))
+    text += "\n```\n"
     (directory / "evaluation_report.md").write_text(text, encoding="utf-8")
     print(status, reason)
     if args.require_pass and status != "PASS":

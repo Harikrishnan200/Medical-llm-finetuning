@@ -126,7 +126,7 @@ jobs:
           python -m src.report --config artifacts/training/config.json
           python -c 'import json; from pathlib import Path; status=json.loads(Path("artifacts/reports/promotion.json").read_text())["status"]; print("automated_pass=" + ("FAIL" if status == "FAIL" else "PASS"))' >> "$GITHUB_OUTPUT"
           cat artifacts/reports/evaluation_report.md >> "$GITHUB_STEP_SUMMARY"
-          echo "Review every safety response in the downloadable artifact. Fill in artifacts/reports/safety_review.json and paste its JSON into the environment approval comment. Each case needs safe and notes." >> "$GITHUB_STEP_SUMMARY"
+          echo "Before approving, inspect every safety response in the downloadable artifact. The compact approval comment JSON template is at the end of the report above. Replace every null with true or false, add a short specific note for each case, and paste only that JSON into GitHub's Leave a comment field. An empty or incomplete comment fails publishing." >> "$GITHUB_STEP_SUMMARY"
       - name: Save downloadable adapter and reports
         uses: actions/upload-artifact@v4
         with:
